@@ -9,10 +9,10 @@ function deviation(value) {
   return (value < 0 ? '提早 ' : '推迟 ') + Math.abs(value) + ' 分钟';
 }
 function checkpointTable(data) {
-  return table('预约与实际办理', ['动作', '承诺时间', '实际时间', '差值', '办理量', '说明'],
+  return table('预约与实际办理', ['动作', '班次', '承诺时间', '实际时间', '差值', '办理量', '说明'],
     data.checkpoints.map(step => [
-      step.label, asTime(step.target), asTime(step.actual), deviation(step.delay),
-      liters(step.amount), step.note ?? '—',
+      step.label, '第 ' + step.shift + ' 班', asTime(step.target), asTime(step.actual), deviation(step.delay),
+      liters(step.amount), (step.note ?? '—') + (step.relief ? ' · 接办 ' + step.relief : ''),
     ]));
 }
 function waterRows(data) {
@@ -31,7 +31,7 @@ export async function show(main, signal) {
   const params = new URLSearchParams({ trip: data.id, version: data.revision });
   const findings = data.findings.map(row => status(row.text, row.kind !== 'released'));
   main.replaceChildren(h('h1', {}, '趟次结算 ' + data.id),
-    box(h('p', {}, data.plot + ' · ' + data.vehicle + ' · ' + data.actualPhase),
+    box(h('p', {}, data.plot + ' · ' + data.vehicle + ' · ' + data.actualPhase + ' · 第 ' + data.shift + ' 班'),
       text(data.route.join(' → ')), waterRows(data), findings),
     box(checkpointTable(data), data.cancelled ? text('撤回于 ' + time(data.cancelled.at)
       + ' · ' + data.cancelled.note) : null),

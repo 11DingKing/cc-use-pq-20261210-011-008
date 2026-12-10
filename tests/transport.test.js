@@ -188,3 +188,52 @@ test('路线与确认使用同一个快照，选择其他趟时不能看到同�
   assert.equal(evidence.events[0].trip,'T0001');
   assert.equal(evidence.next,null);
 }));
+
+test('跨日交接后两班各自追查同车凭据，车载不计入新班可预约', async () => withApp(async ({ get,post }) => {
+  await post('booking-1',booking);
+  await post('draw-first',{ revision:1, action:'draw', id:'T0001', at:3, note:'井口装水' });
+  await post('deliver-first',{ revision:2, action:'deliver', id:'T0001', at:45, actual:160, note:'部分实送' });
+  const handover = await post('shift-close-1',{ revision:3, action:'handover', at:60, stock:1400,
+    relief:'李井长', note:'夜班收工交接', trucks:[{ id:'T0001', cargo:40 }] });
+  assert.equal(handover.status,201);
+  const opened = await handover.json();
+  assert.equal(opened.shift,2);
+  assert.equal(opened.event.action,'inventory');
+  const replay = await post('shift-close-1',{ revision:3, action:'handover', at:60, stock:1400,
+    relief:'李井长', note:'夜班收工交接', trucks:[{ id:'T0001', cargo:40 }] });
+  assert.equal(replay.status,200);
+  const desk = await (await get('/api/desk')).json();
+  assert.equal(desk.shift,2);
+  assert.equal(desk.relief,'李井长');
+  assert.equal(desk.carried,40);
+  assert.equal(desk.figures.usable,1400);
+  assert.equal(desk.figures.cargo,0);
+  const options = await (await get('/api/options')).json();
+  assert.equal(options.choices.find(row => row.vehicle === 'V1').reason,'out');
+  const round = await (await get('/api/vehicle/V1')).json();
+  assert.equal(round.shift,2);
+  assert.equal(round.trip.shift,1);
+  assert.equal(round.trip.actions[0].id,'settle');
+  const mismatch = await post('shift-close-2',{ revision:4, action:'handover', at:10, stock:1400,
+    relief:'王井长', note:'账实不符', trucks:[{ id:'T0001', cargo:30 }] });
+  assert.equal(mismatch.status,409);
+  assert.equal((await mismatch.json()).code,'carry');
+  await post('settle-1',{ revision:4, action:'settle', id:'T0001', at:20, back:35, note:'回井清点' });
+  const after = await (await get('/api/desk')).json();
+  assert.equal(after.regained,35);
+  assert.equal(after.figures.stock,1435);
+  const first = await (await get('/api/history?shift=1')).json();
+  assert.deepEqual(first.events.map(row => row.action),['reserve','draw','deliver','handover','inventory']);
+  const second = await (await get('/api/history?shift=2')).json();
+  assert.deepEqual(second.events.map(row => row.action),['handover','inventory','settle']);
+  const badShift = await get('/api/history?shift=9');
+  assert.equal(badShift.status,422);
+  const csv = await (await get('/api/water.csv?shift=2')).text();
+  assert.match(csv,/"班次","2"/);
+  assert.match(csv,/"在途交接"/);
+  assert.match(csv,/"车辆回井"/);
+  const statement = await (await get('/api/settlement?trip=T0001')).json();
+  assert.equal(statement.shift,1);
+  assert.equal(statement.currentShift,2);
+  assert.match(statement.findings.find(row => row.kind === 'carried').text,/35 升列入本班可用/);
+}));

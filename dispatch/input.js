@@ -19,6 +19,11 @@ export function note(value) {
     && !/[\u0000-\u001f\u007f]/.test(value), 'remark', '请填写 1 至 100 个字的办理说明');
   return value.trim();
 }
+export function person(value) {
+  ensure(typeof value === 'string' && value.trim().length && value.trim().length <= 40
+    && !/[\u0000-\u001f\u007f]/.test(value), 'relief', '请填写 1 至 40 个字的接办人');
+  return value.trim();
+}
 export function selected(all, id, name) {
   ensure(typeof id === 'string' && Object.hasOwn(all, id), 'unknown', '找不到' + name, 404);
   return all[id];

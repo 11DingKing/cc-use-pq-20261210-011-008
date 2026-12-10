@@ -2,13 +2,14 @@ import { anchor, box, button, field, h, status, table, text, time } from './dom.
 import { load } from './transport.js';
 
 function rows(list) {
-  return table('现场水量原据', ['版次', '任务', '发生时间', '地块', '动作', '水量', '说明'], list.map(row => [
-    row.seq, row.trip, time(row.at), row.plot, row.label, row.amount + ' 升', row.note,
+  return table('现场水量原据', ['版次', '班次', '任务', '发生时间', '地块', '动作', '水量', '说明'], list.map(row => [
+    row.seq, '第 ' + (row.shift ?? 1) + ' 班', row.trip, time(row.at), row.plot, row.label, row.amount + ' 升', row.note,
   ]));
 }
 export async function show(main, signal) {
   const query = new URLSearchParams(location.search);
   const trip = query.get('trip') ?? '';
+  const shift = query.get('shift') ?? '';
   const feed = h('div');
   const feedback = h('div', { 'aria-live': 'polite' });
   const follow = button('查看下一页');
@@ -20,14 +21,25 @@ export async function show(main, signal) {
     event.preventDefault();
     location.assign('/history?' + new URLSearchParams(trips.value.trim() ? { trip: trips.value.trim() } : {}));
   });
+  const shifts = h('input', { value: shift, name: 'shift', type: 'number', step: 1, min: 1 });
+  const pick = button('查看该班证据', 'submit');
+  const shiftForm = h('form', {}, field('按班次查证', shifts), pick);
+  shiftForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const params = new URLSearchParams(shifts.value ? { shift: shifts.value } : {});
+    if (trip) params.set('trip', trip);
+    location.assign('/history?' + params);
+  });
   const first = new URLSearchParams({ take: '8' });
   if (trip) first.set('trip', trip);
+  if (shift) first.set('shift', shift);
   if (query.has('version')) first.set('version', query.get('version'));
   let page = await load('history?' + first, signal);
   if (signal.aborted) return;
   const version = page.version;
   const held = new URLSearchParams({ version });
   if (trip) held.set('trip', trip);
+  if (shift) held.set('shift', shift);
   let records = [...page.events];
 
   function render() {
@@ -51,7 +63,7 @@ export async function show(main, signal) {
   });
   render();
   main.replaceChildren(h('h1', {}, '班次证据'),
-    box(h('p', {}, '截至第 ' + version + ' 版 · ' + (trip || '全班')),
+    box(h('p', {}, '截至第 ' + version + ' 版 · ' + (trip || '全班') + (shift ? ' · 第 ' + shift + ' 班' : '')),
       h('div', { class: 'actions' }, anchor('/api/water.csv?' + held, '下载补水 CSV'),
-        anchor('/history?' + held, '打开此证据版本'), trip ? all : null), form, feed, follow, feedback));
+        anchor('/history?' + held, '打开此证据版本'), trip ? all : null), form, shiftForm, feed, follow, feedback));
 }

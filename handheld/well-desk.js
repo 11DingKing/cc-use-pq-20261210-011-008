@@ -27,8 +27,8 @@ function need(info) {
 
 function trips(info) {
   if (!info.trips.length) return text('本班还没有已登记任务。');
-  return table('本班任务', ['任务', '车辆', '地块', '状态', '计划', '约定', '实送', '回井', '损耗', '路线'],
-    info.trips.map(trip => [rowLink(trip.id), trip.display, trip.plotName, trip.phase,
+  return table('本班任务', ['任务', '车辆', '地块', '班次', '状态', '计划', '约定', '实送', '回井', '损耗', '路线'],
+    info.trips.map(trip => [rowLink(trip.id), trip.display, trip.plotName, '第 ' + trip.shift + ' 班', trip.phase,
       time(trip.slot) + '—' + time(trip.until), liters(trip.liters), liters(trip.actual),
       liters(trip.returned), liters(trip.loss), anchor('/map?trip=' + trip.id, '查看')]));
 }
@@ -117,6 +117,43 @@ function cancellations(info, reload, signal) {
   return box(h('h2', {}, '释放预约'), form);
 }
 
+function handoverBox(info, reload, signal) {
+  const out = info.trips.filter(row => row.status === 'loaded' || row.status === 'delivered');
+  const at = number('at', info.minute, info.minute, 1440);
+  const stock = number('stock', info.figures.stock, 0, 20000);
+  const relief = h('input', { name: 'relief', required: true, maxlength: 40 });
+  const reason = h('input', { name: 'note', required: true, maxlength: 100 });
+  const go = button('交接并开新班', 'submit');
+  const warning = h('div');
+  const carries = out.map(trip => {
+    const input = number('cargo-' + trip.id, trip.cargo, 0, trip.cargo);
+    return { id: trip.id, field: field(trip.id + ' · ' + trip.display + ' 实带（升）', input) };
+  });
+  const form = h('form', {},
+    h('div', { class: 'field-grid' }, field('交接分钟', at), field('新班盘点（升）', stock),
+      field('接办人', relief), field('交接说明', reason)),
+    out.length
+      ? box(h('h3', {}, '确认仍在外的车辆'), text('逐车核对实际尚带水量，与账面一致才能交接；回井量不确定，留待车辆返井后清点。'),
+        h('div', { class: 'field-grid' }, carries.map(row => row.field)))
+      : text('本班没有仍在外的车辆，已回井的趟次不再交接。'),
+    h('div', { class: 'actions' }, go), warning);
+  submit(form, go, async data => {
+    const body = {
+      action: 'handover', revision: info.revision,
+      at: Number(data.get('at')), stock: Number(data.get('stock')),
+      relief: data.get('relief'), note: data.get('note'),
+      trucks: carries.map(row => ({ id: row.id, cargo: Number(data.get('cargo-' + row.id)) })),
+    };
+    try {
+      const result = await send(body);
+      if (!signal.aborted) await reload('已交接至第 ' + result.body.shift + ' 班，接办 ' + result.body.event.relief + '。');
+    } catch (err) {
+      if (!signal.aborted) warning.replaceChildren(status(err.message, true));
+    }
+  });
+  return box(h('h2', {}, '跨日交接'), text('收班时确认在途车辆、接办人和新班盘点；车上的水不提前计入新班可预约。'), form);
+}
+
 export async function show(main, signal) {
   async function refresh(message) {
     const info = await load('desk', signal);
@@ -125,11 +162,15 @@ export async function show(main, signal) {
     const station = h('div', { 'data-desk-revision': info.revision });
     const manual = button('刷新井边账');
     manual.addEventListener('click', () => refresh().catch(error => station.append(status(error.message, true))));
-    station.append(...[h('h1', {}, info.title), text('班次至第 ' + info.minute + ' 分钟 · 原有 ' + liters(info.figures.starting)),
+    station.append(...[h('h1', {}, info.title), text('第 ' + info.shift + ' 班 · 至第 ' + info.minute + ' 分钟 · 开班盘点 '
+        + liters(info.startWater)
+        + (info.relief ? ' · 接办 ' + info.relief : '')
+        + (info.carried ? ' · 前班在途 ' + liters(info.carried) : '')
+        + (info.regained ? ' · 回井新增可用 ' + liters(info.regained) : '')),
       message ? status(message) : null, figures(info), box(need(info)), alternativesBox(info, choices), editor(info, choices, refresh, signal),
       box(h('h2', {}, '值勤入口'),
         h('div', { class: 'actions' }, info.vehicles.map(row => anchor('/mobile/' + row.id, row.name)), manual)),
-      box(trips(info)), cancellations(info, refresh, signal)].filter(Boolean));
+      box(trips(info)), cancellations(info, refresh, signal), handoverBox(info, refresh, signal)].filter(Boolean));
     main.replaceChildren(station);
   }
   await refresh();

@@ -59,11 +59,12 @@ function query(store, req, res, path, params) {
   if (path === '/api/settlement') return reply(res, 200, store.settlement(trip));
   if (path === '/api/map') return reply(res, 200, store.routes(trip));
   const version = opt(params, 'version');
+  const shift = opt(params, 'shift');
   if (path === '/api/history') {
-    return reply(res, 200, store.history({ trip, version, cursor: opt(params, 'cursor', 0), take: opt(params, 'take', 20) }));
+    return reply(res, 200, store.history({ trip, version, shift, cursor: opt(params, 'cursor', 0), take: opt(params, 'take', 20) }));
   }
   if (path === '/api/water.csv') {
-    return reply(res, 200, store.csv({ trip, version }), { 'Content-Type': 'text/csv; charset=utf-8',
+    return reply(res, 200, store.csv({ trip, version, shift }), { 'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': 'attachment; filename="watering-register.csv"' });
   }
   throw new Refusal('route', '没有该办理入口', 404);

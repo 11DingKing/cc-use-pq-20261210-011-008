@@ -21,10 +21,11 @@ function actionForm(snapshot, step, submitAction) {
 function tripCard(snapshot, submitAction) {
   const trip = snapshot.trip;
   if (!trip) return box(h('h2', {}, '暂无待办'), h('p', {}, '井边完成预约后会在此显示。'));
-  return box(h('h2', {}, trip.plotName), h('p', { class: 'phase' }, trip.phase + ' · ' + trip.id),
+  return box(h('h2', {}, trip.plotName), h('p', { class: 'phase' }, '第 ' + trip.shift + ' 班 · ' + trip.phase + ' · ' + trip.id),
     h('dl', { class: 'inline' }, [
       ['预约', trip.liters + ' 升'], ['车载', trip.cargo + ' 升'], ['实送', trip.actual + ' 升'], ['取水窗口', time(trip.slot)],
     ].map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value)))),
+    trip.shift !== snapshot.shift && h('p', { class: 'minor' }, '前班在途，随车带回的水返井清点后才入本班账。'),
     h('p', { class: 'minor' }, trip.route.join(' → ')),
     trip.actions[0]?.to !== undefined && h('p', { class: 'minor' },
       '本趟可从 ' + time(trip.actions[0].from) + ' 取水，最迟 ' + time(trip.actions[0].to) + '。'),
@@ -49,7 +50,7 @@ export async function mobile(main, vehicle, signal) {
     work.replaceChildren(snapshot ? tripCard(snapshot, submitAction) : null);
     region.dataset.revision = String(snapshot?.revision ?? '');
     connection.textContent = snapshot
-      ? '井边记录至 ' + time(snapshot.minute) + ' · 本车预约 ' + snapshot.pending + ' 趟' + (snapshot.expired ? ' · 过期 ' + snapshot.expired + ' 趟' : '') : '';
+      ? '第 ' + snapshot.shift + ' 班 · 井边记录至 ' + time(snapshot.minute) + ' · 本车预约 ' + snapshot.pending + ' 趟' + (snapshot.expired ? ' · 过期 ' + snapshot.expired + ' 趟' : '') : '';
   }
 
   async function refresh(force = false) {

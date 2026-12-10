@@ -46,6 +46,22 @@ async function download(page) {
   return Buffer.concat(chunks).toString();
 }
 
+async function handoverUi(page, origin) {
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '跨日交接' }).waitFor();
+  await page.getByLabel('交接分钟').fill('115');
+  await page.getByLabel('新班盘点（升）').fill('1400');
+  await page.getByLabel('接办人').fill('李井长');
+  await page.getByLabel('交接说明').fill('夜班收工，轻车仍在外');
+  assert.equal(await page.getByLabel(/T0002 · 窄道轻车 实带/).inputValue(), '50');
+  await page.getByRole('button', { name: '交接并开新班' }).click();
+  await page.getByText('已交接至第 2 班，接办 李井长。').waitFor();
+  await page.getByText('前班在途 50 升').waitFor();
+  const tasks = page.getByRole('table', { name: '本班任务' });
+  await tasks.getByText('T0002').waitFor();
+  await tasks.getByText('第 1 班').waitFor();
+}
+
 async function showcase(browser, mode) {
   const local = service(resolve('dist', mode));
   await new Promise(done => local.listen(0, '127.0.0.1', done));
@@ -110,12 +126,67 @@ async function showcase(browser, mode) {
       assert.doesNotMatch(text, /旧端拟撤回/);
       return text;
     }, true);
+    await desk.phase('跨日交接', async () => {
+      await call(origin, { action: 'reserve', plot: 'N1', vehicle: 'V1', slot: 75, liters: 200, revision: 4, note: '傍晚再补一趟' });
+      await call(origin, { action: 'draw', id: 'T0002', revision: 5, at: 76, note: '井口装水' });
+      await call(origin, { action: 'deliver', id: 'T0002', revision: 6, at: 105, actual: 150, note: '石阶上只送到一部分' });
+      await handoverUi(desk.page, origin);
+      const options = await call(origin);
+      assert.equal(options.body.shift, 2);
+      assert.equal(options.body.carried, 50);
+      assert.equal(options.body.figures.usable, 1400);
+      const choices = await fetch(origin + '/api/options').then(res => res.json());
+      assert.equal(choices.choices.find(row => row.vehicle === 'V1').reason, 'out');
+    }, true);
+    const carried = await browserWindow(browser, true);
+    let crossCold;
+    try {
+      await carried.phase('跨日冷开', async () => {
+        await carried.page.goto(origin + '/mobile/V1');
+        await carried.page.getByRole('button', { name: '结清回井' }).waitFor();
+        await carried.page.getByText('第 1 班 · 已送达 · T0002').waitFor();
+        await carried.page.getByText('第 2 班 · 井边记录至').waitFor();
+      }, true);
+      await carried.phase('前班在途回井', async () => {
+        await perform(carried.page, '结清回井', 25, '前班余水回井清点', 9, { label: '回井升数', liters: 45 });
+        await carried.page.getByRole('heading', { name: '暂无待办' }).waitFor();
+      });
+      crossCold = await carried.report();
+    } finally { await carried.close(); }
+    const crossTotals = (await call(origin)).body;
+    assert.equal(crossTotals.shift, 2);
+    assert.equal(crossTotals.regained, 45);
+    assert.equal(crossTotals.carried, 0);
+    assert.deepEqual(crossTotals.figures, { stock: 1445, usable: 1445, reserved: 0, cargo: 0, delivered: 0, lost: 0, starting: 1445 });
+    await desk.phase('交接后分列前班水去处', async () => {
+      await desk.page.goto(origin + '/settlement?trip=T0002');
+      await desk.page.getByText('第 1 班在途水已回井：45 升列入本班可用，5 升按回井清点归为损耗。').waitFor();
+      const steps = desk.page.getByRole('table', { name: '预约与实际办理' });
+      await steps.getByText('在途交接').waitFor();
+      await steps.getByText(/接办 李井长/).waitFor();
+      assert.match(await steps.innerText(), /第 2 班/);
+    }, true);
+    await desk.phase('两班各自追查同车凭据', async () => {
+      await desk.page.goto(origin + '/history?shift=1');
+      const first = desk.page.getByRole('table', { name: '现场水量原据' });
+      await first.getByText('在途交接').waitFor();
+      await first.getByText('开班盘点').waitFor();
+      assert.equal(await first.getByText('车辆回井').count(), 1);
+      await desk.page.goto(origin + '/history?shift=2');
+      const second = desk.page.getByRole('table', { name: '现场水量原据' });
+      await second.getByText('在途交接').waitFor();
+      await second.getByText('车辆回井').waitFor();
+      const t1 = await call(origin, null);
+      assert.equal(t1.body.shift, 2);
+    }, true);
     const small = await truck.report();
     const operator = await desk.report();
+    assert.deepEqual(crossCold.error, []);
+    assert.ok(crossCold.phases.every(row => !row.overflow));
     assert.deepEqual(small.error, []);
     assert.deepEqual(operator.error, []);
     assert.ok(small.phases.every(row => !row.overflow));
-    return { small, operator, totals, csv };
+    return { small, operator, crossCold, totals, csv };
   } finally {
     await Promise.all([truck.close(), desk.close()]);
     local.closeAllConnections();
@@ -136,12 +207,22 @@ try {
   assert.deepEqual(cold.scripts.runs.map(row => row.path), [manifest.entry]);
   assert.deepEqual(cold.data.runs.map(row => row.path), ['/api/vehicle/V1']);
   assert.ok(cold.scripts.body < all.scripts.body * .65);
+  const singleManifest = JSON.parse(await readFile('dist/single/manifest.json', 'utf8'));
+  for (const [name, build, own] of [['split', split, manifest], ['single', single, singleManifest]]) {
+    const cross = build.crossCold.phases[0];
+    assert.equal(cross.name, '跨日冷开');
+    assert.deepEqual(cross.scripts.runs.map(row => row.path), [own.entry]);
+  }
+  const crossWire = split.crossCold.phases[0].scripts.transfer;
+  assert.ok(crossWire <= 14 * 1024, 'split 跨日冷开脚本线路传输 ' + crossWire + ' 超过 14 KiB');
   const map = manifest.files.find(row => row.source.includes('handheld/map-paint.js'));
   assert.equal(split.operator.phases.find(p => p.name === '打开路线详情').scripts.runs.some(row => row.path === map.href), false);
   assert.equal(split.operator.phases.find(p => p.name === '按需展开山路图').scripts.runs.some(row => row.path === map.href), true);
   console.log(JSON.stringify({ chromium: browser.version(),
     cold: { split: cold.scripts.body, single: all.scripts.body,
       splitWire: cold.scripts.transfer, singleWire: all.scripts.transfer },
+    crossCold: { splitWire: split.crossCold.phases[0].scripts.transfer,
+      singleWire: single.crossCold.phases[0].scripts.transfer, budget: 14336 },
     results: [split, single],
   }, null, 2));
 } finally { await browser.close(); }
